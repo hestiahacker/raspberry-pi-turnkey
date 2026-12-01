@@ -296,8 +296,13 @@ if __name__ == "__main__":
         s['status'] = 'hostapd'
         with open('status.json', 'w') as f:
             f.write(json.dumps(s))
-        with open('wpa.conf', 'w') as f:
-            f.write(wpa_conf_default)
+        try:
+            configured = 'network=' in open('wpa.conf').read()
+        except OSError:
+            configured = False
+        if not configured:
+            with open('wpa.conf', 'w') as f:
+                f.write(wpa_conf_default)
         subprocess.Popen("./enable_ap.sh")
     elif s['status'] == 'connected':
         piid = open('pi.id', 'r').read().strip()
