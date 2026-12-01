@@ -17,12 +17,12 @@
   </head>
 
   <body>
-    <form class="form-signin" action="/signin" method="POST">
+    <form class="form-signin" action="/" method="POST">
       <div class="text-center mb-4">
 <!--         <img class="mb-4" src="https://getbootstrap.com/assets/brand/bootstrap-solid.svg" alt="" width="72" height="72">
  -->
        <h1 class="h3 mb-3 font-weight-normal">Sign in</h1>
-        {% if message %}<p>{{ message|safe }}</p>{% endif %}
+        {% if message %}<p style="white-space: pre-line">{{ message }}</p>{% endif %}
       </div>
 
       <div class="form-label-group">
@@ -34,11 +34,11 @@
         <label for="inputSSID">SSID</label>
         <select class="form-control" id="inputSSID" name="ssid">
           {% for s in ssids %}
-          <option>{{ s }}</option>
+          <option{% if s == selected_ssid %} selected{% endif %}>{{ s }}</option>
           {% endfor %}
         </select>
         <input type="text" class="form-control mt-2" id="inputSSIDManual"
-               name="ssid_manual" placeholder="Or type the network name">
+               name="ssid_manual" value="{{ manual_ssid or '' }}" placeholder="Or type the network name">
       </div>
 
       <div class="form-label-group">

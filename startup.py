@@ -5,6 +5,7 @@ import random
 import re
 import json
 import time
+import threading
 import os
 from shutil import which
 import requests
@@ -106,12 +107,24 @@ def client_ip(interface=WLAN):
     return None
 
 
-def portal_page():
+def portal_page(message=None, attempted=None):
     piid = open('pi.id', 'r').read().strip()
-    return render_template('index.html', ssids=getssid())
+    ssids = getssid()
+    try:
+        info = json.load(open('portal_error.json'))
+        os.remove('portal_error.json')
+    except (OSError, ValueError):
+        info = {}
+    attempted = attempted or info.get('ssid')
+    return render_template('index.html', ssids=ssids,
+                           message=message or info.get('message'),
+                           selected_ssid=attempted if attempted in ssids else None,
+                           manual_ssid='' if attempted in ssids else attempted)
 
-@app.route('/')
+@app.route('/', methods=['GET', 'POST'])
 def main():
+    if request.method == 'POST':
+        return signin()
     return portal_page()
 
 @app.route('/generate_204')
@@ -156,11 +169,20 @@ def check_cred(ssid, password):
             subprocess.call(['systemctl', 'stop' if stop else 'start', unit],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not stop:
-            time.sleep(15)
+            # hostapd can lose its first start while the test supplicant
+            # releases the radio; wait for it, then bring DHCP back.
+            for _ in range(10):
+                if subprocess.call(['systemctl', 'is-active', '--quiet', 'hostapd']) == 0:
+                    break
+                time.sleep(1)
+            subprocess.call(['systemctl', 'restart', 'dnsmasq'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # Sentences to check for
     fail = "pre-shared key may be incorrect"
     success = "WPA: Key negotiation completed"
+    reason = None
+    deadline = time.time() + 20
 
     stop_ap(True)
 
@@ -175,6 +197,8 @@ def check_cred(ssid, password):
                                           password])
         if b"successfully activated" in result:
             valid_psk=True
+        else:
+            reason = "Wrong password for %s. Try again." % ssid
     else:
         result = subprocess.check_output(['wpa_supplicant',
                                           "-Dnl80211",
@@ -185,17 +209,16 @@ def check_cred(ssid, password):
                                           "-P", wpapid])
 
         checkwpa = True
-        while checkwpa:
+        while checkwpa and time.time() < deadline:
             with open(wpalog, 'r') as f:
                 content = f.read()
                 if success in content:
                     valid_psk = True
                     checkwpa = False
                 elif fail in content:
-                    valid_psk = False
                     checkwpa = False
                 else:
-                    continue
+                    time.sleep(0.5)
 
         # Kill wpa_supplicant to stop it from setting up dhcp, dns
         with open(wpapid, 'r') as p:
@@ -203,8 +226,13 @@ def check_cred(ssid, password):
             pid = int(pid.strip())
             os.kill(pid, signal.SIGTERM)
 
+        if checkwpa:
+            reason = "Couldn't reach %s. Check the name and try again." % ssid
+        elif not valid_psk:
+            reason = "Wrong password for %s. Try again." % ssid
+
     stop_ap(False) # Restart services
-    return valid_psk
+    return valid_psk, reason
 
 @app.route('/static/<path:path>')
 def send_static(path):
@@ -223,18 +251,32 @@ def signin():
         pwd = "key_mgmt=NONE" # If open AP
 
     print(email, ssid, password)
-    valid_psk = check_cred(ssid, password)
-    if not valid_psk:
-        # User will not see this because they will be disconnected but we need to break here anyway
-        return render_template('ap.html', message="Wrong password!")
 
-    with open('wpa.conf', 'w') as f:
-        f.write(wpa_conf % (ssid, pwd))
-    with open('status.json', 'w') as f:
-        f.write(json.dumps({'status':'disconnected'}))
-    subprocess.Popen(["./disable_ap.sh"])
-    piid = open('pi.id', 'r').read().strip()
-    return render_template('index.html', message="Please wait 2 minutes to connect.")
+    if password and not 8 <= len(password) <= 63:
+        return portal_page(
+            "WPA passwords must be 8-63 characters. "
+            "Leave the password blank for an open network.", ssid)
+
+    def apply():
+        # A blank password means an open network; there is nothing to test.
+        if password:
+            valid, reason = check_cred(ssid, password)
+            if not valid:
+                with open('portal_error.json', 'w') as f:
+                    json.dump({'message': reason, 'ssid': ssid}, f)
+                return
+        with open('wpa.conf', 'w') as f:
+            f.write(wpa_conf % (ssid, pwd))
+        with open('status.json', 'w') as f:
+            f.write(json.dumps({'status':'disconnected'}))
+        subprocess.Popen(["./disable_ap.sh"])
+
+    threading.Timer(5, apply).start()
+    return render_template(
+        'index.html',
+        message=("Attempting to join %s.\n"
+                 "If it can't connect (e.g. wrong password), connect to HESTIAPI "
+                 "to see why.") % (ssid or "your network"))
 
 def wificonnected():
     # iwconfig reports an ESSID even while hostapd is running in AP mode,
