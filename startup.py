@@ -274,11 +274,11 @@ if __name__ == "__main__":
         s = json.load(open('status.json'))
 
     # Check the connection. If we are associated but DHCP has not completed yet,
-    # give it a short grace period instead of immediately switching to AP mode.
+    # give it a grace period instead of immediately switching to AP mode.
     connected = wificonnected()
     if not connected and s.get('status') == 'connected':
-        # 3 x 5s still covers normal WPA + DHCP without delaying AP fallback much
-        for _ in range(3):
+        # 24 x 5s covers slow WPA roaming/retry + DHCP without stalling forever
+        for _ in range(24):
             time.sleep(5)
             connected = wificonnected()
             if connected:
