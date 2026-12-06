@@ -3,15 +3,6 @@
 Description=Raspberry Pi Turnkey WiFi provisioning
 After=network.target
 Wants=network.target
-# We don't want turnkey and nginx to run at the same time because nginx will
-# hijack requests to port 80.
-Conflicts=nginx.service
-# Counter-intuitively, we want turnkey to start AFTER nginx. That's because
-# systemd will see the conflict and shut down the first service and keep the
-# latter one running.
-After=nginx.service
-# If there is no nginx service on this machine, it will print a warning but
-# it's a non-fatal error, so this is always safe.
 
 [Service]
 Type=simple
