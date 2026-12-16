@@ -315,11 +315,29 @@ if __name__ == "__main__":
     else:
         s = json.load(open('status.json'))
 
-    # Check the connection. If we are associated but DHCP has not completed yet,
-    # give it a grace period instead of immediately switching to AP mode.
+    prev_status = s.get('status', 'disconnected')
     connected = wificonnected()
-    if not connected and s.get('status') == 'connected':
-        # 24 x 5s covers slow WPA roaming/retry + DHCP without stalling forever
+
+    def ensure_wpa_default():
+        # If we have a saved network, keep it
+        try:
+            if 'network=' in open('wpa.conf').read():
+                return
+        except OSError:
+            pass
+        # if not, go back to the default wpa.conf
+        with open('wpa.conf', 'w') as f:
+            f.write(wpa_conf_default)
+
+    # We're already in hostapd mode, serve up the captive portal
+    if prev_status == 'hostapd':
+        ensure_wpa_default()
+        app.run(host='0.0.0.0', port=80, threaded=True)
+        raise SystemExit
+
+    # We ere connected, but now we're not
+    if prev_status == 'connected' and not connected:
+        # Give it some time to see if it's just being slow
         for _ in range(24):
             time.sleep(5)
             connected = wificonnected()
@@ -327,35 +345,18 @@ if __name__ == "__main__":
                 break
 
     if connected:
+        # If we're connected, update the status & run the startup script
         s['status'] = 'connected'
-    if not connected:
-        if s['status'] == 'connected': # Don't change if status in status.json is hostapd
-            s['status'] = 'disconnected'
-
-    with open('status.json', 'w') as f:
-        f.write(json.dumps(s))
-    if s['status'] == 'disconnected':
-        s['status'] = 'hostapd'
         with open('status.json', 'w') as f:
             f.write(json.dumps(s))
-        try:
-            configured = 'network=' in open('wpa.conf').read()
-        except OSError:
-            configured = False
-        if not configured:
-            with open('wpa.conf', 'w') as f:
-                f.write(wpa_conf_default)
-        subprocess.Popen("./enable_ap.sh")
-    elif s['status'] == 'connected':
-        piid = open('pi.id', 'r').read().strip()
-
-        # Get the address from WLAN itself. Opening a socket to 8.8.8.8 just
-        # to discover it crashes with "Network is unreachable" when offline.
-        ipaddress = client_ip() or 'unknown'
-
-        # Run the startup script
-        subprocess.Popen("./startup.sh")
+        subprocess.Popen('./startup.sh')
         while True:
             time.sleep(60000)
     else:
-        app.run(host="0.0.0.0", port=80, threaded=True)
+        # If we're still not connected, switch into hostapd mode
+        s['status'] = 'hostapd'
+        with open('status.json', 'w') as f:
+            f.write(json.dumps(s))
+        ensure_wpa_default()
+        subprocess.Popen(['./enable_ap.sh', '--no-reboot'])
+        app.run(host='0.0.0.0', port=80, threaded=True)

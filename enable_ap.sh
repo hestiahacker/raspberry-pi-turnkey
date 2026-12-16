@@ -3,8 +3,8 @@
 #
 # The network stack is detected at runtime and every setting comes from config/
 # next to this script.  Nothing here needs the internet. Calling this with
-# --no-reboot re-applies AP mode without rebooting (used by turnkey.service) and
-# is a no-op unless status.json says "hostapd".
+# --no-reboot re-applies AP mode without rebooting (used by turnkey.service).
+# If the system already has a usable client connection on WLAN, do nothing.
 
 set -u
 cd "$(dirname "$0")"
@@ -17,9 +17,32 @@ SUDO=""
 
 NO_REBOOT=0
 [ "${1:-}" = "--no-reboot" ] && NO_REBOOT=1
-if [ "$NO_REBOOT" -eq 1 ] && ! grep -q hostapd status.json 2>/dev/null; then
-    # We already have working wifi, don't change anything
-    exit 0
+
+has_usable_client_ip() {
+    local ip
+    ip="$(ip -4 -o addr show dev "$WLAN" 2>/dev/null | awk '$3=="inet"{print $4}' | cut -d/ -f1 | head -n1)"
+    [ -n "$ip" ] || return 1
+    case "$ip" in
+        192.168.4.1|169.254.*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+wifi_client_connected() {
+    local link
+    link="$(iw dev "$WLAN" link 2>/dev/null || true)"
+    echo "$link" | grep -qE '^[[:space:]]*Connected to ' && has_usable_client_ip
+}
+
+# Self-heal: on boot checks, if we already have a real client connection, do not start AP.
+if [ "$NO_REBOOT" -eq 1 ]; then
+    if wifi_client_connected; then
+        # Ensure status reflects reality.
+        printf '{"status": "connected"}\n' > status.json
+        chown pi:pi status.json 2>/dev/null || true
+        exit 0
+    fi
+    # If status.json says hostapd, we should proceed to AP mode (even if not connected).
 fi
 
 # Prefer stopping/disabling the unit; only fall back to the disabled config
@@ -147,6 +170,10 @@ install_config config/dnsmasq.conf /etc/dnsmasq.conf
 # that mode change and exit with "unknown interface <ifname>".
 $SUDO systemctl start hostapd.service >/dev/null 2>&1 || true
 $SUDO systemctl start dnsmasq.service >/dev/null 2>&1 || true
+
+# Mark that we are in AP/provisioning mode.
+printf '{"status": "hostapd"}\n' > status.json
+chown pi:pi status.json 2>/dev/null || true
 
 [ "$NO_REBOOT" -eq 0 ] && exec /sbin/reboot now
 exit 0
