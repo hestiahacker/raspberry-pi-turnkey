@@ -31,7 +31,7 @@ has_usable_client_ip() {
 wifi_client_connected() {
     local link
     link="$(iw dev "$WLAN" link 2>/dev/null || true)"
-    echo "$link" | grep -qE '^[[:space:]]*Connected to ' && has_usable_client_ip
+    echo "$link" | grep -qE '^ *Connected to ' && has_usable_client_ip
 }
 
 # Self-heal: on boot checks, if we already have a real client connection, do not start AP.
@@ -42,7 +42,26 @@ if [ "$NO_REBOOT" -eq 1 ]; then
         chown pi:pi status.json 2>/dev/null || true
         exit 0
     fi
-    # If status.json says hostapd, we should proceed to AP mode (even if not connected).
+
+    # wpa_supplicant can still be associating when this runs.  Do not tear it
+    # down and switch the radio to AP mode if the system expected to be a
+    # client and has saved credentials; wait for the link and DHCP first.
+    prev_status="$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' status.json 2>/dev/null | head -n1)"
+    [ -n "$prev_status" ] || prev_status="disconnected"
+    if [ "$prev_status" != "hostapd" ] &&
+       grep -q '^ *network *=' wpa.conf 2>/dev/null; then
+        echo "turnkey: waiting for WiFi client association before AP fallback"
+        for _ in $(seq 1 30); do
+            sleep 1
+            if wifi_client_connected; then
+                printf '{"status": "connected"}\n' > status.json
+                chown pi:pi status.json 2>/dev/null || true
+                exit 0
+            fi
+        done
+        echo "turnkey: no usable client connection after 30s; entering AP mode"
+    fi
+    # If status.json says hostapd, we proceed to AP mode (even if not connected).
 fi
 
 # Prefer stopping/disabling the unit; only fall back to the disabled config
@@ -127,7 +146,7 @@ scan_before_ap() {
     local raw
     if raw="$($SUDO iw dev "$WLAN" scan 2>/dev/null)"; then
         printf '%s\n' "$raw" |
-            sed -n 's/^[[:space:]]*SSID:[[:space:]]*//p' |
+            sed -n 's/^ *SSID: *//p' |
             sort -u > ap_ssids.txt
     else
         echo "turnkey: WiFi scan failed; ap_ssids.txt left unchanged" >&2
@@ -148,7 +167,7 @@ else
     stop_service dhcpcd.service config/dhcpcd.conf.disabled /etc/dhcpcd.conf
     for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do
         [ -e "$f" ] || continue
-        grep -Eq "(^|[[:space:]])${WLAN}:|wifis:" "$f" || continue
+        grep -Eq "(^| )${WLAN}:|wifis:" "$f" || continue
         [ -e "$f.turnkey-disabled" ] || $SUDO mv "$f" "$f.turnkey-disabled"
     done
     install_config config/systemd-networkd.conf \
