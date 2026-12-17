@@ -136,25 +136,31 @@ scan_before_ap() {
     esac
     $SUDO systemctl mask hostapd.service >/dev/null 2>&1 || true
 
-    # At boot networkd configures wlan0 slightly after this script starts.
+    # Scanning fails on some radios (e.g. Unisoc/uwe5622) when the interface is
+    # left in AP mode after hostapd stops.  Switch to managed for the scan;
+    # hostapd will put the interface back into AP mode when it starts below.
+    $SUDO ip link set "$WLAN" down >/dev/null 2>&1 || true
+    $SUDO iw dev "$WLAN" set type managed >/dev/null 2>&1 || true
     $SUDO ip link set "$WLAN" up >/dev/null 2>&1 || true
     for _ in 1 2 3 4 5; do
         ip link show dev "$WLAN" up >/dev/null 2>&1 && break
         sleep 1
     done
 
-    local raw
+    local raw ssids
     if raw="$($SUDO iw dev "$WLAN" scan 2>/dev/null)"; then
-        printf '%s\n' "$raw" |
-            sed -n 's/^ *SSID: *//p' |
-            sort -u > ap_ssids.txt
+        ssids="$(printf '%s\n' "$raw" | sed -n 's/^[[:space:]]*SSID:[[:space:]]*//p' | sort -u)"
+        if [ -n "$ssids" ]; then
+            printf '%s\n' "$ssids" > ap_ssids.txt
+        else
+            echo "turnkey: WiFi scan returned no SSIDs; ap_ssids.txt left unchanged" >&2
+        fi
     else
         echo "turnkey: WiFi scan failed; ap_ssids.txt left unchanged" >&2
     fi
 }
 
 scan_before_ap
-
 # wpa_supplicant must not associate while hostapd owns the radio.
 stop_supplicants
 
