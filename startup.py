@@ -73,6 +73,22 @@ def getssid():
 def id_generator(size=6, chars=string.ascii_lowercase + string.digits):
     return ''.join(random.choice(chars) for _ in range(size))
 
+def prepare_client_mode():
+    """Release the AP radio so wpa_supplicant can scan/associate.
+
+    On the Unisoc UWE5622 used by the Orange Pi Zero 2W, stopping hostapd
+    leaves wlan0 in AP mode and down; scans then fail with ret=-5.  This is
+    the same reset enable_ap.sh performs before it scans for SSIDs.
+    """
+    for cmd in (
+        ['ip', 'link', 'set', WLAN, 'down'],
+        ['iw', 'dev', WLAN, 'set', 'type', 'managed'],
+        ['ip', 'link', 'set', WLAN, 'up'],
+    ):
+        subprocess.call(cmd, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+    time.sleep(1)
+
 wpa_conf = """country=GB
 ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev
 update_config=1
@@ -185,53 +201,68 @@ def check_cred(ssid, password):
     deadline = time.time() + 20
 
     stop_ap(True)
+    prepare_client_mode()
 
-    if which("nmcli") is not None:
-        # If we have nmcli, we prefer that over doing things manually
-        result = subprocess.check_output(['nmcli',
-                                          'device',
-                                          'wifi',
-                                          'connect',
-                                          ssid,
-                                          'password',
-                                          password])
-        if b"successfully activated" in result:
-            valid_psk=True
+    try:
+        if which("nmcli") is not None:
+            # If we have nmcli, we prefer that over doing things manually
+            result = subprocess.check_output(['nmcli',
+                                              'device',
+                                              'wifi',
+                                              'connect',
+                                              ssid,
+                                              'password',
+                                              password])
+            if b"successfully activated" in result:
+                valid_psk=True
+            else:
+                reason = "Wrong password for %s. Try again." % ssid
         else:
-            reason = "Wrong password for %s. Try again." % ssid
-    else:
-        result = subprocess.check_output(['wpa_supplicant',
-                                          "-Dnl80211",
-                                          "-i" + WLAN,
-                                          "-c/" + testconf,
-                                          "-f", wpalog,
-                                          "-B",
-                                          "-P", wpapid])
+            result = subprocess.check_output(['wpa_supplicant',
+                                              "-Dnl80211",
+                                              "-i" + WLAN,
+                                              "-c/" + testconf,
+                                              "-f", wpalog,
+                                              "-B",
+                                              "-P", wpapid])
 
-        checkwpa = True
-        while checkwpa and time.time() < deadline:
-            with open(wpalog, 'r') as f:
-                content = f.read()
-                if success in content:
-                    valid_psk = True
-                    checkwpa = False
-                elif fail in content:
-                    checkwpa = False
-                else:
-                    time.sleep(0.5)
+            checkwpa = True
+            while checkwpa and time.time() < deadline:
+                with open(wpalog, 'r') as f:
+                    content = f.read()
+                    if success in content:
+                        valid_psk = True
+                        checkwpa = False
+                    elif fail in content:
+                        checkwpa = False
+                    else:
+                        time.sleep(0.5)
 
-        # Kill wpa_supplicant to stop it from setting up dhcp, dns
-        with open(wpapid, 'r') as p:
-            pid = p.read()
-            pid = int(pid.strip())
-            os.kill(pid, signal.SIGTERM)
+            # Kill wpa_supplicant to stop it from setting up dhcp, dns
+            with open(wpapid, 'r') as p:
+                pid = p.read()
+                pid = int(pid.strip())
+                os.kill(pid, signal.SIGTERM)
 
-        if checkwpa:
-            reason = "Couldn't reach %s. Check the name and try again." % ssid
-        elif not valid_psk:
-            reason = "Wrong password for %s. Try again." % ssid
+            if checkwpa:
+                reason = "Couldn't reach %s. Check the name and try again." % ssid
+            elif not valid_psk:
+                reason = "Wrong password for %s. Try again." % ssid
+    except Exception as e:
+        print("credential check failed: %s" % e)
+        valid_psk = False
+        reason = "Couldn't reach %s. Check the name and try again." % ssid
+    finally:
+        if valid_psk:
+            stop_ap(False) # Restart services until disable_ap.sh takes over
+        else:
+            # A failed test must leave the captive portal reachable so the user
+            # can see the error and try again.  stop_ap(False) alone just starts
+            # hostapd and fails on radios that stay in AP mode; enable_ap.sh
+            # resets the interface and restarts hostapd/dnsmasq in order.
+            subprocess.call(['./enable_ap.sh', '--no-reboot'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    stop_ap(False) # Restart services
     return valid_psk, reason
 
 @app.route('/static/<path:path>')
